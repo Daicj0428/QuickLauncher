@@ -3021,7 +3021,15 @@ SYSTEM_COMMANDS = [
 
 
 def _run_system_command(cmd):
-    """打开系统面板/命令; cmd/powershell 开可见控制台, 其余用 ShellExecuteW 正常显示。"""
+    """打开系统面板/命令; raw=任意 Win+R 命令; cmd/powershell 开可见控制台。"""
+    raw = (cmd.get("raw") or "").strip()
+    if raw:
+        try:
+            run_detached(["cmd", "/c", "start", "", raw])
+            return True
+        except Exception as e:
+            log("run raw command failed: %r" % (e,))
+            return False
     argv = cmd.get("argv") or []
     if not argv:
         return False
@@ -3220,6 +3228,9 @@ class LauncherPanel:
                         self._entries.append(("cmd", c))
                 else:
                     self._entries.append(("cmd", c))
+            if key:
+                # 兜底: 直接当 Win+R 命令执行 (mstsc / ping 8.8.8.8 / ms-settings:... 都行)
+                self._entries.append(("raw", {"raw": key, "name": key}))
         else:
             ql = q.lower()
             for a in (self.app.config.get("apps") or []):
@@ -3255,6 +3266,9 @@ class LauncherPanel:
             elif kind == "mode":
                 self.tv.insert("", "end", iid=iid, image=self._icon(kind, obj),
                                values=("  %s   (切换模式)" % obj.get("name", ""),))
+            elif kind == "raw":
+                self.tv.insert("", "end", iid=iid,
+                               values=("  ▶ %s    (Win+R 直接执行)" % obj.get("raw", ""),))
             else:
                 self.tv.insert("", "end", iid=iid,
                                values=("  %s   (/%s)" % (obj.get("name", ""), (obj.get("keys") or [""])[0]),))
