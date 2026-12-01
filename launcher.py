@@ -1908,6 +1908,38 @@ def _colorref(hex_color):
     return r | (g << 8) | (b << 16)
 
 
+def _force_foreground(win):
+    """把窗口真正拉到前台并聚焦(overrideredirect 窗口 deiconify 后常拿不到焦点)。"""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        user32.SetFocus.argtypes = [wintypes.HWND]
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                   ctypes.POINTER(wintypes.DWORD)]
+        user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD,
+                                             wintypes.BOOL]
+        hwnd = user32.GetAncestor(win.winfo_id(), 2)
+        if not hwnd:
+            return
+        fg = user32.GetForegroundWindow()
+        tid_fg = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(fg, ctypes.byref(tid_fg))
+        tid_self = kernel32.GetCurrentThreadId()
+        user32.AttachThreadInput(tid_self, tid_fg.value, True)
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        user32.SetFocus(hwnd)
+        user32.AttachThreadInput(tid_self, tid_fg.value, False)
+        win.focus_force()
+    except Exception:
+        pass
+
+
 def apply_dark_titlebar(win):
     """把窗口标题栏也变成深色, 去掉顶部白边 (Win10 20H1+ / Win11)。"""
     try:
@@ -1938,6 +1970,15 @@ def apply_dark_titlebar(win):
                 log("dark titlebar color attr%s hr=%s" % (attr, h2))
             except Exception:
                 pass
+        # 让 DWM 立即重画非客户区(否则 Toplevel 常要等下一次激活才变色)
+        try:
+            user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND,
+                                            ctypes.c_int, ctypes.c_int,
+                                            ctypes.c_int, ctypes.c_int, wintypes.UINT]
+            user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                                0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+        except Exception:
+            pass
     except Exception:
         log_exc()
 
@@ -2909,24 +2950,48 @@ class LauncherPanel:
                 pass
         top = tk.Toplevel(self.root)
         top.withdraw()
-        top.title("快捷启动台 · 快速启动")
-        top.configure(bg=THEME["bg"])
+        top.title("快捷启动台 · 快速启动")   # 仅用于任务栏/自动化识别, 不显示系统标题栏
+        top.overrideredirect(True)          # 去掉系统标题栏, 自绘深色横条
+        top.configure(bg=THEME["line"])     # 1px 外边框色
         top.resizable(False, False)
-        top.protocol("WM_DELETE_WINDOW", self.hide)
-        try:
-            top.iconbitmap(str(ICON_PATH))
-        except Exception:
-            pass
-        self.ent = ttk.Entry(top, font=("Microsoft YaHei UI", 12))
+        outer = tk.Frame(top, bg=THEME["line"])
+        outer.pack(fill="both", expand=True)
+        inner = tk.Frame(outer, bg=THEME["bg"])
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        head = tk.Frame(inner, bg=THEME["panel"], height=34)
+        head.pack(fill="x")
+        head.pack_propagate(False)
+        title_lbl = tk.Label(head, text="⚡ 快捷启动台 · 快速启动", bg=THEME["panel"],
+                             fg=THEME["fg"], font=("Microsoft YaHei UI", 10))
+        title_lbl.pack(side="left", padx=12)
+        close = tk.Label(head, text="✕", bg=THEME["panel"], fg=THEME["dim"],
+                         font=("Segoe UI", 10), cursor="hand2")
+        close.pack(side="right", padx=12)
+        close.bind("<Button-1>", lambda e: self.hide())
+        self._drag_off = None
+
+        def _drag_start(e):
+            self._drag_off = (e.x_root - top.winfo_x(), e.y_root - top.winfo_y())
+
+        def _drag_move(e):
+            off = self._drag_off
+            if off:
+                top.geometry("+%d+%d" % (e.x_root - off[0], e.y_root - off[1]))
+
+        # 拖动手柄只绑在标题栏和标题文字上; ✕ 按钮单独处理(否则 <Button-1> 会被覆盖)
+        for w in (head, title_lbl):
+            w.bind("<ButtonPress-1>", _drag_start, add="+")
+            w.bind("<B1-Motion>", _drag_move, add="+")
+        self.ent = ttk.Entry(inner, font=("Microsoft YaHei UI", 12))
         self.ent.pack(fill="x", padx=10, pady=(10, 6))
-        frame = ttk.Frame(top)
+        frame = ttk.Frame(inner)
         frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         self.tv = ttk.Treeview(frame, columns=("text",), show="tree headings",
                                selectmode="browse")
         self.tv.heading("#0", text="")
         self.tv.heading("text", text="")
-        self.tv.column("#0", width=40, minwidth=40, stretch=False, anchor="center")
-        self.tv.column("text", width=470, minwidth=400, anchor="w")
+        self.tv.column("#0", width=58, minwidth=58, stretch=False, anchor="center")
+        self.tv.column("text", width=460, minwidth=400, anchor="w")
         sb = ttk.Scrollbar(frame, orient="vertical", command=self.tv.yview)
         self.tv.configure(yscrollcommand=sb.set)
         self.tv.pack(side="left", fill="both", expand=True)
@@ -2938,28 +3003,37 @@ class LauncherPanel:
         self.ent.bind("<Escape>", self._on_esc)
         self.tv.bind("<Double-Button-1>", self._on_enter)
         self.tv.bind("<Return>", self._on_enter)
+        self.tv.bind("<Escape>", self._on_esc)
+        self.tv.bind("<Button-1>", lambda e: self.ent.focus_set(), add="+")
+        top.bind("<Escape>", self._on_esc)
         self.top = top
 
     def show(self):
         self._ensure()
         self.ent.delete(0, "end")
         self._reload("")
-        w, h = 560, 400
+        w, h = 560, 440
         sw = self.top.winfo_screenwidth()
         sh = self.top.winfo_screenheight()
         self.top.geometry("%dx%d+%d+%d" % (w, h, (sw - w) // 2, int(sh * 0.16)))
         self.top.deiconify()
+        self.top.update_idletasks()
         self.top.lift()
         try:
             self.top.attributes("-topmost", True)
         except Exception:
             pass
+        try:
+            _force_foreground(self.top)
+        except Exception:
+            pass
         self.top.focus_force()
+        self.ent.focus_force()
         self.ent.focus_set()
 
     def toggle(self):
         try:
-            if self.top is not None and self.top.winfo_exists() and self.top.state() == "normal":
+            if self.top is not None and self.top.winfo_exists() and self.top.winfo_viewable():
                 self.hide()
             else:
                 self.show()
@@ -3011,17 +3085,24 @@ class LauncherPanel:
                     continue
                 self._entries.append(("mode", m))
         self.tv.delete(*self.tv.get_children())
+        is_cmd = q.startswith("/")
+        if is_cmd:
+            self.tv.column("#0", width=0, minwidth=0, stretch=False)
+            self.tv.column("text", width=520, minwidth=460, anchor="w")
+        else:
+            self.tv.column("#0", width=58, minwidth=58, stretch=False, anchor="center")
+            self.tv.column("text", width=460, minwidth=400, anchor="w")
         for i, (kind, obj) in enumerate(self._entries):
             iid = str(i)
             if kind == "app":
                 self.tv.insert("", "end", iid=iid, image=self._icon(kind, obj),
-                               values=(str(obj.get("name", "")),))
+                               values=("  " + str(obj.get("name", "")),))
             elif kind == "mode":
                 self.tv.insert("", "end", iid=iid, image=self._icon(kind, obj),
-                               values=("%s   (切换模式)" % obj.get("name", ""),))
+                               values=("  %s   (切换模式)" % obj.get("name", ""),))
             else:
-                self.tv.insert("", "end", iid=iid, image=self._icon(kind, obj),
-                               values=("%s   (/%s)" % (obj.get("name", ""), (obj.get("keys") or [""])[0]),))
+                self.tv.insert("", "end", iid=iid,
+                               values=("  %s   (/%s)" % (obj.get("name", ""), (obj.get("keys") or [""])[0]),))
         if self._entries:
             self.tv.selection_set("0")
             self.tv.see("0")
