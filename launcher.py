@@ -150,10 +150,27 @@ def run_capture(args, timeout=25):
         return -1, "", str(e)
 
 
+def _win_path_env():
+    """给子进程的 PATH: 把 System32/Wbem/PowerShell 放最前, 避免 Git 的 find/grep 抢占。"""
+    env = os.environ.copy()
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    sys32 = os.path.join(root, "System32")
+    parts, seen = [], set()
+    for p in (sys32, os.path.join(sys32, "Wbem"),
+              os.path.join(sys32, "WindowsPowerShell", "v1.0"), root):
+        if p and p.lower() not in seen:
+            parts.append(p); seen.add(p.lower())
+    for p in (env.get("PATH") or "").split(";"):
+        if p and p.lower() not in seen:
+            parts.append(p); seen.add(p.lower())
+    env["PATH"] = ";".join(parts)
+    return env
+
+
 def run_detached(args):
     """后台启动一个外部程序, 不弹控制台。"""
     try:
-        subprocess.Popen(args, **_hidden_kwargs())
+        subprocess.Popen(args, env=_win_path_env(), **_hidden_kwargs())
         return True
     except Exception as e:
         log("spawn failed: %r" % (e,))
@@ -3027,7 +3044,7 @@ def run_console(cmdline):
         si.dwFlags = subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = 1
         subprocess.Popen("cmd /k " + cmdline, startupinfo=si,
-                         creationflags=0x00000010)
+                         creationflags=0x00000010, env=_win_path_env())
         return True
     except Exception as e:
         log("run console failed: %r" % (e,))
