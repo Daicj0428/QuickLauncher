@@ -2215,10 +2215,15 @@ class QuickLauncher:
         except Exception as e:
             log("notepad failed: %r" % (e,))
 
-    def reload_config(self):
-        self.config = self.load_config()
+    def reload_config(self, notify=True):
+        try:
+            self.config = self.load_config()
+        except Exception as e:
+            log("reload config failed: %r" % (e,))
+            return
         self.refresh_menu()
-        self.icon.notify("配置已重新加载。", APP_TITLE)
+        if notify:
+            self.icon.notify("配置已重新加载。", APP_TITLE)
 
     # ---- 自定义模式 (一键启动/停止一组应用)
     def _stop_name(self, entry):
@@ -3271,7 +3276,22 @@ class LauncherPanel:
         self.top = None
         self._icons = {}
 
+    def _sync_config(self):
+        """config.json 被手工改过就静默重载, 让 /命令 立即生效(不用重启)。"""
+        try:
+            m = CONFIG_PATH.stat().st_mtime
+        except Exception:
+            return
+        if getattr(self, "_cfg_mtime", None) == m:
+            return
+        self._cfg_mtime = m
+        try:
+            self.app.reload_config(notify=False)
+        except Exception:
+            pass
+
     def _reload(self, query):
+        self._sync_config()
         q = (query or "").strip()
         self._entries = []
         if q.startswith("/"):
@@ -3496,6 +3516,11 @@ class EditorWindow:
             except Exception:
                 cur = None
             if cur != self._cfg_mtime:
+                # 手工改过 config.json -> 先让主程序静默重载, 再刷新界面
+                try:
+                    self.app.reload_config(notify=False)
+                except Exception:
+                    log_exc()
                 self.refresh()
             else:
                 try:
