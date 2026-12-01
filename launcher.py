@@ -1959,6 +1959,22 @@ COMMON_ALIASES = {
     "gpu-z.exe": "GPU-Z",
     "crystaldiskinfo.exe": "CrystalDiskInfo",
     "litermonitor.exe": "LiteMonitor",
+    "wemeetapp.exe": "腾讯会议",
+    "mailmaster.exe": "网易邮箱大师",
+    "leigod_launcher.exe": "雷神加速器",
+    "clash-verge.exe": "Clash Verge",
+    "clash verge.exe": "Clash Verge",
+    "xmind.exe": "Xmind 思维导图",
+    "node.exe": "Node.js",
+    "storageexecutiveclient.exe": "美光存储管理",
+    "launcherpatcher.exe": "Rockstar 启动器",
+    "hongguo-desktop-companion.exe": "红果短剧",
+    "simple_live_app.exe": "简单直播",
+    "workbuddy.exe": "WorkBuddy",
+    "nvidia app.exe": "NVIDIA App",
+    "easyconnect.exe": "深信服 EasyConnect",
+    "图吧工具箱2025.exe": "图吧工具箱",
+    "dshell.exe": "DShell",
 }
 
 
