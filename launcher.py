@@ -2751,9 +2751,6 @@ class QuickLauncher:
             items.append(MenuItem("🚀 快速切换模式 (未配置)", act(self.open_editor)))
         items.append(Menu.SEPARATOR)
         items.append(MenuItem("⚙ 整体编辑 (设置窗口)", act(self.open_editor)))
-        items.append(MenuItem("🔍 检查更新", act(self.check_update)))
-        if EXE_PATH is not None and os.path.exists(str(EXE_PATH) + ".new"):
-            items.append(MenuItem("🔄 应用更新并重启 (有新版本待装)", act(self.apply_update)))
         items.append(MenuItem("❌ 退出程序", act(self.quit)))
         return Menu(*items)
 
@@ -3056,7 +3053,7 @@ class EditorWindow:
                      "var_pool_search", "ent_pool_search", "lbl_pool_count",
                      "global_mode_work", "tv_scan", "scan_body", "btn_saved_toggle", "saved_body",
                      "lbl_scan", "txt_sys", "tv_res",
-                     "btn_wifi_radio", "var_autorefresh", "lbl_net_rate"):
+                     "btn_wifi_radio", "var_autorefresh", "lbl_net_rate", "btn_update"):
             try:
                 setattr(self, attr, None)
             except Exception:
@@ -3266,6 +3263,9 @@ class EditorWindow:
                   style="Sub.TLabel").pack(side="left", padx=(12, 0), pady=(8, 0))
         self.lbl_chip = ttk.Label(hdr, text="", style="Accent.TLabel")
         self.lbl_chip.pack(side="right", padx=(0, 10), pady=(6, 0))
+        self.btn_update = ttk.Button(hdr, text="🔍 检查更新",
+                                     command=self._check_update)
+        self.btn_update.pack(side="right", padx=(0, 10), pady=(4, 0))
         ttk.Separator(self.root, orient="horizontal").pack(
             fill="x", padx=14, pady=(8, 0))
         nb = self.nb = ttk.Notebook(self.root)
@@ -3516,6 +3516,63 @@ class EditorWindow:
             cur.append(img)
             self.var_global_keep.set(", ".join(cur))
         self.set_status("已加入全局保留: %s (记得点【保存并生效】)" % img)
+
+    # ---- 检查更新 (头部右上角, 权限 chip 左侧)
+    def _update_button_state(self):
+        """按是否存在已下载的 exe.new 更新按钮文本。"""
+        try:
+            if EXE_PATH is not None and os.path.exists(str(EXE_PATH) + ".new"):
+                self.btn_update.config(text="🔄 应用更新并重启", state="normal")
+            else:
+                self.btn_update.config(text="🔍 检查更新", state="normal")
+        except Exception:
+            pass
+
+    def _check_update(self):
+        """检查 GitHub 最新版本, 有新版则后台下载到 exe.new。"""
+        if EXE_PATH is None:
+            self.set_status("源码方式运行, 请到 GitHub 手动更新")
+            return
+        self.btn_update.config(state="disabled", text="⏳ 检查中…")
+
+        def worker():
+            try:
+                tag, _html, exe_url = check_update()
+                if tag is None:
+                    return ("err", "检查更新失败(网络不通)")
+                if _ver_tuple(tag) <= _ver_tuple(APP_VER):
+                    return ("latest", APP_VER)
+                dest = str(EXE_PATH) + ".new"
+                if not exe_url or not download_update(exe_url, dest):
+                    return ("err", "下载失败")
+                return ("ready", tag)
+            except Exception as e:
+                return ("err", repr(e))
+
+        def done(res):
+            kind = res[0]
+            if kind == "ready":
+                self.btn_update.config(text="🔄 应用更新并重启")
+                self.set_status("已下载 %s, 点右上角【应用更新并重启】安装" % res[1])
+            elif kind == "latest":
+                self.btn_update.config(text="🔍 检查更新")
+                self.set_status("已是最新版本 (%s)" % res[1])
+            else:
+                self.btn_update.config(text="🔍 检查更新")
+                self.set_status("检查更新失败: %s" % res[1])
+            self.btn_update.config(state="normal")
+        self._async(worker, done)
+
+    def _apply_update(self):
+        """用已下载的 exe.new 覆盖并重启 (复用托盘 app 的 apply_update)。"""
+        if EXE_PATH is None:
+            self.set_status("源码方式运行, 请到 GitHub 手动更新")
+            return
+        if not os.path.exists(str(EXE_PATH) + ".new"):
+            self.set_status("没有待安装的更新, 先点【检查更新】")
+            return
+        self.set_status("正在应用更新并重启…")
+        self.app.apply_update()
 
     def _async(self, fn, done):
         """后台线程执行 fn(), 完成后由 tk 线程调用 done(结果)。
@@ -4571,6 +4628,7 @@ class EditorWindow:
         self._fill_modes()
         self._fill_dns()
         self._sys_refresh_state()
+        self._update_button_state()
         self.set_status("已加载当前配置")
 
     def _fill_apps(self):
