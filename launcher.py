@@ -2821,17 +2821,86 @@ class QuickLauncher:
 
 
 # ---------------------------------------------------------------- 快速启动面板
+SYSTEM_COMMANDS = [
+    {"name": "命令提示符", "keys": ["cmd", "命令提示符", "command"], "glyph": "C", "argv": ["cmd"]},
+    {"name": "PowerShell", "keys": ["powershell", "ps", "shell"], "glyph": "P", "argv": ["powershell"]},
+    {"name": "控制面板", "keys": ["控制面板", "control"], "glyph": "控", "argv": ["control"]},
+    {"name": "注册表编辑器", "keys": ["注册表", "regedit"], "glyph": "R", "argv": ["regedit"]},
+    {"name": "网络适配器", "keys": ["网络适配器", "网卡", "ncpa"], "glyph": "网", "argv": ["control", "ncpa.cpl"]},
+    {"name": "任务管理器", "keys": ["任务管理器", "taskmgr"], "glyph": "T", "argv": ["taskmgr"]},
+    {"name": "设备管理器", "keys": ["设备管理器", "devmgmt"], "glyph": "设", "argv": ["devmgmt.msc"]},
+    {"name": "服务", "keys": ["服务", "services"], "glyph": "服", "argv": ["services.msc"]},
+    {"name": "计算器", "keys": ["计算器", "calc"], "glyph": "计", "argv": ["calc"]},
+    {"name": "记事本", "keys": ["记事本", "notepad"], "glyph": "N", "argv": ["notepad"]},
+    {"name": "资源管理器", "keys": ["资源管理器", "explorer"], "glyph": "E", "argv": ["explorer"]},
+    {"name": "系统属性", "keys": ["系统属性", "sysdm"], "glyph": "系", "argv": ["control", "sysdm.cpl"]},
+    {"name": "卸载或更改程序", "keys": ["卸载", "程序", "appwiz"], "glyph": "卸", "argv": ["control", "appwiz.cpl"]},
+    {"name": "声音设置", "keys": ["声音", "mmsys"], "glyph": "声", "argv": ["control", "mmsys.cpl"]},
+    {"name": "Windows 防火墙", "keys": ["防火墙", "firewall"], "glyph": "防", "argv": ["control", "firewall.cpl"]},
+    {"name": "电源选项", "keys": ["电源", "powercfg"], "glyph": "电", "argv": ["control", "powercfg.cpl"]},
+    {"name": "日期和时间", "keys": ["日期", "时间", "timedate"], "glyph": "时", "argv": ["control", "timedate.cpl"]},
+]
+
+
+def _run_system_command(cmd):
+    """打开系统面板/命令; cmd/powershell 开可见控制台, 其余用 ShellExecuteW 正常显示。"""
+    argv = cmd.get("argv") or []
+    if not argv:
+        return False
+    exe = (argv[0] or "").lower()
+    try:
+        if exe in ("cmd", "powershell"):
+            os.system('start "" %s' % argv[0])
+        else:
+            params = " ".join(argv[1:]) if len(argv) > 1 else None
+            ctypes.windll.shell32.ShellExecuteW(None, "open", argv[0], params, None, 1)
+        return True
+    except Exception as e:
+        log("run command failed: %r" % (e,))
+        return False
+
+
 class LauncherPanel:
-    """全局热键呼出的轻量启动面板: 搜索框 + 应用/模式列表, 回车启动。"""
+    """全局热键呼出的轻量启动面板: 搜索框 + 应用/模式/系统命令列表, 回车启动。"""
 
     def __init__(self, root, app):
         self.root = root
         self.app = app
         self.top = None
-        self._entries = []   # [(kind, obj)] kind in ('app','mode')
+        self._entries = []   # [(kind, obj)] kind in ('app','mode','cmd')
+        self._icons = {}     # key -> PhotoImage
+
+    def _icon(self, kind, obj):
+        from PIL import ImageTk
+        if kind == "app":
+            path = str(obj.get("path", ""))
+            key = ("app", path)
+            if key not in self._icons:
+                img = extract_icon(path, 32) or make_letter_icon(str(obj.get("name", "")), 32)
+                try:
+                    self._icons[key] = ImageTk.PhotoImage(img)
+                except Exception:
+                    self._icons[key] = None
+            return self._icons[key]
+        if kind == "mode":
+            key = ("mode", str(obj.get("name", "")))
+            if key not in self._icons:
+                try:
+                    self._icons[key] = ImageTk.PhotoImage(make_letter_icon("⚙", 32))
+                except Exception:
+                    self._icons[key] = None
+            return self._icons[key]
+        key = ("cmd", str(obj.get("name", "")))
+        if key not in self._icons:
+            try:
+                self._icons[key] = ImageTk.PhotoImage(make_letter_icon(str(obj.get("glyph", "?")), 32))
+            except Exception:
+                self._icons[key] = None
+        return self._icons[key]
 
     def _ensure(self):
         import tkinter as tk
+        from tkinter import ttk
         if self.top is not None:
             try:
                 if self.top.winfo_exists():
@@ -2848,29 +2917,27 @@ class LauncherPanel:
             top.iconbitmap(str(ICON_PATH))
         except Exception:
             pass
-        self.ent = tk.Entry(top, font=("Microsoft YaHei UI", 12),
-                            bg=THEME["panel2"], fg=THEME["fg"],
-                            insertbackground=THEME["accent"], relief="flat",
-                            highlightthickness=1, highlightbackground=THEME["line"],
-                            highlightcolor=THEME["accent"])
+        self.ent = ttk.Entry(top, font=("Microsoft YaHei UI", 12))
         self.ent.pack(fill="x", padx=10, pady=(10, 6))
-        frame = tk.Frame(top, bg=THEME["bg"])
+        frame = ttk.Frame(top)
         frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        sb = tk.Scrollbar(frame, bg=THEME["panel"], troughcolor=THEME["bg"])
-        self.lb = tk.Listbox(frame, font=("Microsoft YaHei UI", 11),
-                             bg=THEME["panel"], fg=THEME["fg"],
-                             selectbackground=THEME["accent2"], selectforeground="#ffffff",
-                             highlightthickness=0, borderwidth=0,
-                             activestyle="none", yscrollcommand=sb.set)
-        sb.config(command=self.lb.yview)
-        self.lb.pack(side="left", fill="both", expand=True)
+        self.tv = ttk.Treeview(frame, columns=("text",), show="tree headings",
+                               selectmode="browse")
+        self.tv.heading("#0", text="")
+        self.tv.heading("text", text="")
+        self.tv.column("#0", width=40, minwidth=40, stretch=False, anchor="center")
+        self.tv.column("text", width=470, minwidth=400, anchor="w")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=self.tv.yview)
+        self.tv.configure(yscrollcommand=sb.set)
+        self.tv.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.ent.bind("<KeyRelease>", self._on_type)
         self.ent.bind("<Return>", self._on_enter)
         self.ent.bind("<Up>", self._on_up)
         self.ent.bind("<Down>", self._on_down)
         self.ent.bind("<Escape>", self._on_esc)
-        self.lb.bind("<Double-Button-1>", self._on_enter)
+        self.tv.bind("<Double-Button-1>", self._on_enter)
+        self.tv.bind("<Return>", self._on_enter)
         self.top = top
 
     def show(self):
@@ -2913,41 +2980,60 @@ class LauncherPanel:
             except Exception:
                 pass
         self.top = None
+        self._icons = {}
 
     def _reload(self, query):
-        q = (query or "").strip().lower()
+        q = (query or "").strip()
         self._entries = []
-        for a in (self.app.config.get("apps") or []):
-            if not isinstance(a, dict):
-                continue
-            name = str(a.get("name", ""))
-            path = str(a.get("path", ""))
-            if q and q not in name.lower() and q not in path.lower():
-                continue
-            self._entries.append(("app", a))
-        for m in (self.app.config.get("modes") or []):
-            if not isinstance(m, dict):
-                continue
-            name = str(m.get("name", ""))
-            if q and q not in name.lower():
-                continue
-            self._entries.append(("mode", m))
-        self.lb.delete(0, "end")
-        for kind, obj in self._entries:
+        if q.startswith("/"):
+            key = q[1:].strip().lower()
+            for c in SYSTEM_COMMANDS:
+                if key:
+                    if key in str(c.get("name", "")).lower() or any(key in str(k).lower() for k in (c.get("keys") or [])):
+                        self._entries.append(("cmd", c))
+                else:
+                    self._entries.append(("cmd", c))
+        else:
+            ql = q.lower()
+            for a in (self.app.config.get("apps") or []):
+                if not isinstance(a, dict):
+                    continue
+                name = str(a.get("name", ""))
+                path = str(a.get("path", ""))
+                if ql and ql not in name.lower() and ql not in path.lower():
+                    continue
+                self._entries.append(("app", a))
+            for m in (self.app.config.get("modes") or []):
+                if not isinstance(m, dict):
+                    continue
+                name = str(m.get("name", ""))
+                if ql and ql not in name.lower():
+                    continue
+                self._entries.append(("mode", m))
+        self.tv.delete(*self.tv.get_children())
+        for i, (kind, obj) in enumerate(self._entries):
+            iid = str(i)
             if kind == "app":
-                self.lb.insert("end", "🚀  %s" % obj.get("name", ""))
+                self.tv.insert("", "end", iid=iid, image=self._icon(kind, obj),
+                               values=(str(obj.get("name", "")),))
+            elif kind == "mode":
+                self.tv.insert("", "end", iid=iid, image=self._icon(kind, obj),
+                               values=("%s   (切换模式)" % obj.get("name", ""),))
             else:
-                self.lb.insert("end", "⚙  %s   (切换模式)" % obj.get("name", ""))
+                self.tv.insert("", "end", iid=iid, image=self._icon(kind, obj),
+                               values=("%s   (/%s)" % (obj.get("name", ""), (obj.get("keys") or [""])[0]),))
         if self._entries:
-            self.lb.selection_set(0)
-            self.lb.see(0)
+            self.tv.selection_set("0")
+            self.tv.see("0")
 
     def _sel(self):
         try:
-            sel = self.lb.curselection()
-            return sel[0] if sel else 0
+            sel = self.tv.selection()
+            if sel:
+                return int(sel[0])
         except Exception:
-            return 0
+            pass
+        return 0
 
     def _on_type(self, ev=None):
         self._reload(self.ent.get())
@@ -2962,23 +3048,23 @@ class LauncherPanel:
         self.hide()
         if kind == "app":
             self.app.launch_app(obj.get("path", ""))
-        else:
+        elif kind == "mode":
             self.app.quick_switch(obj)
+        else:
+            _run_system_command(obj)
 
     def _on_up(self, ev=None):
         i = self._sel()
         if i > 0:
-            self.lb.selection_clear(0, "end")
-            self.lb.selection_set(i - 1)
-            self.lb.see(i - 1)
+            self.tv.selection_set(str(i - 1))
+            self.tv.see(str(i - 1))
         return "break"
 
     def _on_down(self, ev=None):
         i = self._sel()
         if i < len(self._entries) - 1:
-            self.lb.selection_clear(0, "end")
-            self.lb.selection_set(i + 1)
-            self.lb.see(i + 1)
+            self.tv.selection_set(str(i + 1))
+            self.tv.see(str(i + 1))
         return "break"
 
     def _on_esc(self, ev=None):
