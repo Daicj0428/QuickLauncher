@@ -5719,6 +5719,37 @@ def enable_dark_app_mode():
         log("dark app mode unavailable: %r" % (e,))
 
 
+def _install_crash_hooks():
+    """把未捕获异常写进日志, 避免静默退出看不出原因。"""
+    def _hook(exc_type, exc, tb):
+        try:
+            import traceback
+            log("UNCAUGHT: %s | %s" % (
+                exc_type.__name__,
+                "".join(traceback.format_exception(exc_type, exc, tb)).replace("\n", " | ")))
+        except Exception:
+            pass
+
+    def _thook(args):
+        try:
+            import traceback
+            log("UNCAUGHT (thread %s): %s" % (
+                getattr(args.thread, "name", "?"),
+                "".join(traceback.format_exception(args.exc_type, args.exc_value,
+                                                   args.exc_traceback))))
+        except Exception:
+            pass
+
+    try:
+        sys.excepthook = _hook
+    except Exception:
+        pass
+    try:
+        threading.excepthook = _thook
+    except Exception:
+        pass
+
+
 def main():
     try:
         from pystray import Icon, Menu, MenuItem
@@ -5745,6 +5776,7 @@ def main():
         log("icon save failed: %r" % (e,))
 
     app = QuickLauncher(None)
+    _install_crash_hooks()
     icon = Icon("quicklauncher", img, APP_TITLE)
     icon.menu = app.build_menu()
     app.icon = icon
