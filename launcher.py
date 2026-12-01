@@ -3169,7 +3169,8 @@ class LauncherPanel:
                 except Exception:
                     img = None
                 if img is None:
-                    img = make_letter_icon("⚙", 32)
+                    nm = str(obj.get("name", "M")).strip() or "M"
+                    img = make_letter_icon(nm[0], 32)
                 try:
                     self._icons[key] = ImageTk.PhotoImage(img)
                 except Exception:
