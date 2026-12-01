@@ -3020,6 +3020,40 @@ SYSTEM_COMMANDS = [
 ]
 
 
+def run_console(cmdline):
+    """在新控制台窗口里执行(窗口保留, 便于看输出/按任意键)。"""
+    try:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags = subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 1
+        subprocess.Popen("cmd /k " + cmdline, startupinfo=si,
+                         creationflags=0x00000010)
+        return True
+    except Exception as e:
+        log("run console failed: %r" % (e,))
+        return False
+
+
+def user_commands(config):
+    """/命令 里的本地自定义命令(来自 config.json 的 commands 数组, 仅本机使用)。"""
+    out = []
+    for c in (config or {}).get("commands") or []:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "").strip()
+        if not name:
+            continue
+        keys = [str(k) for k in (c.get("keys") or []) if str(k).strip()]
+        out.append({
+            "name": name,
+            "keys": keys or [name],
+            "glyph": str(c.get("glyph") or name[:1] or "?"),
+            "argv": c.get("argv") or [],
+            "cmdline": str(c.get("cmdline") or ""),
+        })
+    return out
+
+
 def _run_system_command(cmd):
     """打开系统面板/命令; raw=任意 Win+R 命令; cmd/powershell 开可见控制台。"""
     raw = (cmd.get("raw") or "").strip()
@@ -3030,6 +3064,9 @@ def _run_system_command(cmd):
         except Exception as e:
             log("run raw command failed: %r" % (e,))
             return False
+    cmdline = (cmd.get("cmdline") or "").strip()
+    if cmdline:
+        return run_console(cmdline)
     argv = cmd.get("argv") or []
     if not argv:
         return False
@@ -3222,7 +3259,8 @@ class LauncherPanel:
         self._entries = []
         if q.startswith("/"):
             key = q[1:].strip().lower()
-            for c in SYSTEM_COMMANDS:
+            cmds = list(SYSTEM_COMMANDS) + user_commands(getattr(self.app, "config", {}) or {})
+            for c in cmds:
                 if key:
                     if key in str(c.get("name", "")).lower() or any(key in str(k).lower() for k in (c.get("keys") or [])):
                         self._entries.append(("cmd", c))
