@@ -79,6 +79,21 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed ^
 
 > 打包时注意：正在运行的 exe 文件被锁定，覆盖前先退出程序；不要把 `dist\` 里的产物删了再复制。
 
+## 自定义 `/` 命令（只在你本机生效）
+
+`config.json` 里的 `commands` 数组可以往 Alt+空格 的 `/` 列表里加自己的命令，改完保存即可，不用重启：
+
+```json
+"commands": [
+  {"name": "本地模型状态", "keys": ["模型状态", "status"], "glyph": "模",
+   "cmdline": "\"D:\DSH\tools\strata\strata-model.bat\" status -NoPause"}
+]
+```
+
+- `name`：列表里显示的名字；`keys`：`/` 后面可匹配的词（中英文都行）；`glyph`：没有图标时用作兜底的字符
+- `cmdline`：实际执行的命令，会在一个新的控制台窗口里用 `cmd /k` 运行（输出留在窗口里，看完关掉）
+- 不会自动保存进仓库，也不会同步到别的电脑；`config.json` 本身已被 `.gitignore` 排除
+
 ## 配置文件
 
 全部状态在同目录的 `config.json`（首次运行自动生成，参考 `config.example.json`）：
