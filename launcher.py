@@ -3864,9 +3864,11 @@ class EditorWindow:
         """按是否存在已下载的 exe.new 更新按钮文本。"""
         try:
             if EXE_PATH is not None and os.path.exists(str(EXE_PATH) + ".new"):
-                self.btn_update.config(text="🔄 应用更新并重启", state="normal")
+                self.btn_update.config(text="🔄 应用更新并重启", state="normal",
+                                       command=self._apply_update)
             else:
-                self.btn_update.config(text="🔍 检查更新", state="normal")
+                self.btn_update.config(text="🔍 检查更新", state="normal",
+                                       command=self._check_update)
         except Exception:
             pass
 
@@ -3894,10 +3896,12 @@ class EditorWindow:
         def done(res):
             kind = res[0]
             if kind == "ready":
-                self.btn_update.config(text="🔄 应用更新并重启")
+                self.btn_update.config(text="🔄 应用更新并重启",
+                                       command=self._apply_update)
                 self.set_status("已下载 %s, 点右上角【应用更新并重启】安装" % res[1])
             elif kind == "latest":
-                self.btn_update.config(text="🔍 检查更新")
+                self.btn_update.config(text="🔍 检查更新",
+                                       command=self._check_update)
                 self.set_status("已是最新版本 (%s)" % res[1])
             else:
                 self.btn_update.config(text="🔍 检查更新")
