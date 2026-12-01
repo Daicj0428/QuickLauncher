@@ -2926,8 +2926,24 @@ class LauncherPanel:
         if kind == "mode":
             key = ("mode", str(obj.get("name", "")))
             if key not in self._icons:
+                img = None
+                # 用该模式里第一个应用的图标作为模式图标
                 try:
-                    self._icons[key] = ImageTk.PhotoImage(make_letter_icon("⚙", 32))
+                    for e in (obj.get("apps") or []):
+                        if not isinstance(e, dict):
+                            continue
+                        ep = str(e.get("path", "")).strip()
+                        if not ep:
+                            continue
+                        img = extract_icon(ep, 32)
+                        if img is not None:
+                            break
+                except Exception:
+                    img = None
+                if img is None:
+                    img = make_letter_icon("⚙", 32)
+                try:
+                    self._icons[key] = ImageTk.PhotoImage(img)
                 except Exception:
                     self._icons[key] = None
             return self._icons[key]
