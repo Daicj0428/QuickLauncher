@@ -2141,6 +2141,7 @@ class QuickLauncher:
     def __init__(self, icon):
         self.icon = icon
         self.volume = Volume()
+        self._config_broken = False
         self.config = self.load_config()
         self.mode_pids = {}  # 模式名 -> {exe 映像名: set(本次启动的 pid)}
         self.tk_queue = queue.Queue()  # 托盘线程 -> 编辑窗口线程 的命令队列
@@ -2156,13 +2157,36 @@ class QuickLauncher:
                 cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
                 for k, v in DEFAULT_CONFIG.items():
                     cfg.setdefault(k, v)
+                self._config_broken = False
                 return cfg
             except Exception as e:
+                # 关键: 解析失败时**绝不覆盖**用户文件, 只备份一份并以默认值继续运行
                 log("config load failed: %r" % (e,))
+                self._config_broken = True
+                try:
+                    bak = CONFIG_PATH.with_name(
+                        CONFIG_PATH.name + ".broken_" + time.strftime("%Y%m%d_%H%M%S"))
+                    io_open = open
+                    with io_open(CONFIG_PATH, "rb") as src, io_open(bak, "wb") as dst:
+                        dst.write(src.read())
+                    log("broken config backed up: %s" % bak)
+                except Exception:
+                    log_exc()
+                try:
+                    self.icon.notify(
+                        "config.json 有语法错误, 已用默认配置启动; 原文件已备份为 "
+                        "config.json.broken_*. 修好后点【保存并生效】或重启即可。",
+                        APP_TITLE + " · 配置读取失败")
+                except Exception:
+                    pass
+                return dict(DEFAULT_CONFIG)
         self.save_config(DEFAULT_CONFIG)
         return dict(DEFAULT_CONFIG)
 
     def save_config(self, cfg=None):
+        if getattr(self, "_config_broken", False):
+            log("save skipped: config.json 解析失败, 不覆盖用户文件")
+            return
         cfg = cfg if cfg is not None else self.config
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
