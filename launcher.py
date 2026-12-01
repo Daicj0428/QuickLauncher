@@ -3345,7 +3345,7 @@ class EditorWindow:
         self._cfg_mtime = None
         self._net_loading = False
         root.title("快捷启动台 · 整体编辑")
-        root.geometry("980x820+120+40")
+        root.geometry("980x880+120+40")
         root.protocol("WM_DELETE_WINDOW", self.hide)
         root.bind("<Unmap>", self._on_unmap)
         try:
