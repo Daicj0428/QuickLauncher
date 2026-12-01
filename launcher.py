@@ -68,6 +68,8 @@ DEFAULT_CONFIG = {
     ],
     # 首次启动检测完成后是否已自动填充应用列表(排除系统内置); 只自动填充一次
     "apps_seeded": False,
+    # 上次全量检测的时间戳(秒), 7 天内启动不再重复检测
+    "last_detect_ts": 0,
     "current_mode": "",
     "proxy_server": "127.0.0.1:7890",
     "dns_presets": [
@@ -1620,6 +1622,117 @@ def wifi_connect_new(ssid, password="", auth=""):
                     "正在连接「%s」" % ssid)
 
 
+# ---------------------------------------------------------------- 更新 / 全局热键
+EXE_PATH = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
+
+
+def _ver_tuple(v):
+    """把 'v1.9' / '1.9.1' 解析成 (1,9,0) 便于比较。"""
+    v = (v or "").strip().lstrip("vV")
+    out = []
+    for part in v.split("."):
+        num = ""
+        for ch in part:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        out.append(int(num) if num else 0)
+    while len(out) < 3:
+        out.append(0)
+    return tuple(out[:3])
+
+
+def check_update():
+    """查询 GitHub 最新 Release, 返回 (tag, html_url, exe下载url); 失败返回 (None,None,None)。"""
+    import json
+    import urllib.error
+    import urllib.request
+    for pr in ("http://127.0.0.1:7897", None):
+        h = urllib.request.ProxyHandler({"https": pr, "http": pr} if pr else {})
+        op = urllib.request.build_opener(h)
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/Daicj0428/QuickLauncher/releases/latest")
+            req.add_header("Accept", "application/vnd.github+json")
+            req.add_header("User-Agent", "QuickLauncher")
+            with op.open(req, timeout=20) as r:
+                d = json.loads(r.read().decode("utf-8"))
+            exe_url = ""
+            for a in (d.get("assets") or []):
+                if a.get("name") == "QuickLauncher.exe":
+                    exe_url = a.get("browser_download_url", "")
+                    break
+            return d.get("tag_name"), d.get("html_url", ""), exe_url
+        except Exception as e:
+            log("check update failed via %s: %r" % (pr or "direct", e))
+    return None, None, None
+
+
+def download_update(url, dest):
+    """下载新 exe 到 dest, 成功返回 True。"""
+    import urllib.request
+    if not url:
+        return False
+    try:
+        for pr in ("http://127.0.0.1:7897", None):
+            h = urllib.request.ProxyHandler({"https": pr, "http": pr} if pr else {})
+            op = urllib.request.build_opener(h)
+            try:
+                req = urllib.request.Request(url)
+                req.add_header("User-Agent", "QuickLauncher")
+                with op.open(req, timeout=180) as r:
+                    data = r.read()
+                with open(dest, "wb") as f:
+                    f.write(data)
+                log("update downloaded: %d bytes -> %s" % (len(data), dest))
+                return True
+            except Exception as e:
+                log("download via %s failed: %r" % (pr or "direct", e))
+    except Exception:
+        log_exc()
+    return False
+
+
+class _MSG(ctypes.Structure):
+    _fields_ = [("hwnd", wintypes.HWND),
+                ("message", wintypes.UINT),
+                ("wParam", ctypes.c_size_t),
+                ("lParam", ctypes.c_size_t),
+                ("time", wintypes.DWORD),
+                ("pt_x", wintypes.LONG),
+                ("pt_y", wintypes.LONG)]
+
+
+def start_hotkey_thread(on_hotkey):
+    """注册全局热键 Alt+空格; 命中时在消息循环里回调 on_hotkey(在线程内)。"""
+    def run():
+        try:
+            user32 = ctypes.windll.user32
+            MOD_ALT = 0x0001
+            VK_SPACE = 0x20
+            WM_HOTKEY = 0x0312
+            HOTKEY_ID = 1
+            if not user32.RegisterHotKey(None, HOTKEY_ID, MOD_ALT, VK_SPACE):
+                log("register global hotkey failed (Alt+Space)")
+                return
+            log("global hotkey registered: Alt+Space")
+            try:
+                msg = _MSG()
+                while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                    if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
+                        try:
+                            on_hotkey()
+                        except Exception:
+                            log_exc()
+            finally:
+                user32.UnregisterHotKey(None, HOTKEY_ID)
+                log("global hotkey unregistered")
+        except Exception:
+            log_exc()
+    threading.Thread(target=run, daemon=True).start()
+
+
 def do_detection():
     """检测本机系统配置, 写报告, 返回 (报告路径, 摘要文本)。"""
     com_init()
@@ -1837,7 +1950,9 @@ class QuickLauncher:
         self.mode_pids = {}  # 模式名 -> {exe 映像名: set(本次启动的 pid)}
         self.tk_queue = queue.Queue()  # 托盘线程 -> 编辑窗口线程 的命令队列
         self.tk_thread = None
+        self._tk_lock = threading.Lock()
         self.editor_win = None  # EditorWindow 实例 (由 tk 线程创建)
+        self.launcher_panel = None  # 快速启动面板 (全局热键呼出, tk 线程创建)
 
     # ---- 配置
     def load_config(self):
@@ -2491,6 +2606,56 @@ class QuickLauncher:
         except Exception as e:
             log("restart admin failed: %r" % (e,))
 
+    # ---- 更新
+    def check_update(self):
+        """托盘菜单: 检查 GitHub 最新版本, 有新版则下载到 exe.new。"""
+        def run():
+            if EXE_PATH is None:
+                self.icon.notify("源码方式运行, 请到 GitHub 手动更新。", APP_TITLE)
+                return
+            tag, html, exe_url = check_update()
+            if tag is None:
+                self.icon.notify("检查更新失败(网络不通)。\n可打开 Clash Verge 后再试。", APP_TITLE)
+                return
+            if _ver_tuple(tag) <= _ver_tuple(APP_VER):
+                self.icon.notify("已是最新版本 (%s)" % APP_VER, APP_TITLE)
+                return
+            self.icon.notify("发现新版本 %s，正在后台下载…" % tag, APP_TITLE)
+            if download_update(exe_url, str(EXE_PATH) + ".new"):
+                self.refresh_menu()
+                self.icon.notify(
+                    "新版本 %s 已下载。\n点托盘菜单【🔄 应用更新并重启】完成升级。" % tag,
+                    APP_TITLE)
+            else:
+                self.icon.notify("下载失败, 请到 GitHub Releases 手动下载。", APP_TITLE)
+        self.spawn(run)
+
+    def apply_update(self):
+        """托盘菜单: 用已下载的 exe.new 覆盖并重启。"""
+        def run():
+            if EXE_PATH is None:
+                return
+            new = str(EXE_PATH) + ".new"
+            if not os.path.exists(new):
+                self.icon.notify("没有待更新的版本, 先点【🔍 检查更新】。", APP_TITLE)
+                return
+            exe = str(EXE_PATH)
+            bat = exe + ".update.bat"
+            try:
+                with open(bat, "w", encoding="gbk") as f:
+                    f.write("@echo off\r\n")
+                    f.write("taskkill /f /im QuickLauncher.exe >nul 2>&1\r\n")
+                    f.write("timeout /t 1 /nobreak >nul\r\n")
+                    f.write("move /y \"%s\" \"%s\" >nul 2>&1\r\n" % (new, exe))
+                    f.write("start \"\" \"%s\"\r\n" % exe)
+                    f.write("del \"%~f0\" >nul 2>&1\r\n")
+                run_detached(["cmd", "/c", bat])
+                self.quit()
+            except Exception:
+                log_exc()
+                self.icon.notify("更新失败, 详见 data/log.txt", APP_TITLE)
+        self.spawn(run)
+
     def quit(self):
         # 先让编辑窗口线程退出, 再停托盘
         try:
@@ -2500,13 +2665,30 @@ class QuickLauncher:
         self.icon.stop()
 
     # ---- 整体编辑窗口 (Tkinter 独立线程; 最小化/点 ✕ 隐藏到托盘)
+    def _ensure_tk_thread(self):
+        """确保编辑窗口线程存在(避免多个 Tk 线程), 新建则返回 True。"""
+        if self.tk_thread is not None and self.tk_thread.is_alive():
+            return False
+        with self._tk_lock:
+            if self.tk_thread is None or not self.tk_thread.is_alive():
+                self.tk_thread = threading.Thread(target=self._tk_main, daemon=True)
+                self.tk_thread.start()
+                return True
+        return False
+
     def open_editor(self):
         """从托盘打开整体编辑窗口。"""
-        if self.tk_thread is None or not self.tk_thread.is_alive():
-            self.tk_thread = threading.Thread(target=self._tk_main, daemon=True)
-            self.tk_thread.start()
+        self._ensure_tk_thread()
         try:
             self.tk_queue.put(("show",))
+        except Exception:
+            pass
+
+    def open_launcher(self):
+        """全局热键 → 显示/隐藏快速启动面板。"""
+        self._ensure_tk_thread()
+        try:
+            self.tk_queue.put(("launcher",))
         except Exception:
             pass
 
@@ -2515,6 +2697,7 @@ class QuickLauncher:
         root = tk.Tk()
         root.withdraw()  # 先隐藏, 等收到 show 命令再显示
         self.editor_win = EditorWindow(root, self)
+        self.launcher_panel = LauncherPanel(root, self)
 
         def poll():
             try:
@@ -2522,9 +2705,15 @@ class QuickLauncher:
                     cmd = self.tk_queue.get_nowait()
                     if cmd[0] == "show":
                         self.editor_win.show()
+                    elif cmd[0] == "launcher":
+                        self.launcher_panel.toggle()
                     elif cmd[0] == "quit":
                         try:
                             self.editor_win.destroy()
+                        except Exception:
+                            pass
+                        try:
+                            self.launcher_panel.destroy()
                         except Exception:
                             pass
                         root.destroy()
@@ -2541,6 +2730,7 @@ class QuickLauncher:
         root.after(200, poll)
         root.mainloop()
         self.editor_win = None
+        self.launcher_panel = None
 
     # ---- 菜单 (右键托盘: 仅快速切换模式)
     def build_menu(self):
@@ -2561,6 +2751,9 @@ class QuickLauncher:
             items.append(MenuItem("🚀 快速切换模式 (未配置)", act(self.open_editor)))
         items.append(Menu.SEPARATOR)
         items.append(MenuItem("⚙ 整体编辑 (设置窗口)", act(self.open_editor)))
+        items.append(MenuItem("🔍 检查更新", act(self.check_update)))
+        if EXE_PATH is not None and os.path.exists(str(EXE_PATH) + ".new"):
+            items.append(MenuItem("🔄 应用更新并重启 (有新版本待装)", act(self.apply_update)))
         items.append(MenuItem("❌ 退出程序", act(self.quit)))
         return Menu(*items)
 
@@ -2588,23 +2781,28 @@ class QuickLauncher:
         except Exception:
             log_exc()
         self._patch_tray_clicks(icon)   # 双击托盘 → 编辑窗口; 右键 → 快速切换菜单
-        icon.notify("已启动，正在自动检测本机配置…", APP_TITLE)
+        start_hotkey_thread(self.open_launcher)   # 全局热键 Alt+空格 → 快速启动面板
         self.spawn(self._startup_detect)
         threading.Thread(target=self._tray_watchdog, daemon=True).start()
 
     def _warm_editor(self):
         """后台提前建好编辑窗口(隐藏), 双击托盘时秒开。"""
         try:
-            if self.tk_thread is None or not self.tk_thread.is_alive():
-                self.tk_thread = threading.Thread(target=self._tk_main, daemon=True)
-                self.tk_thread.start()
+            if self._ensure_tk_thread():
                 log("editor warmed (hidden)")
         except Exception:
             log_exc()
 
     def _startup_detect(self):
         try:
-            report, summary = do_detection()
+            now = time.time()
+            last = self.config.get("last_detect_ts") or 0
+            # 静默 + 缓存: 已填充过应用且 7 天内做过全量检测, 直接跳过, 不弹任何通知
+            if self.config.get("apps_seeded") and (now - last) < 7 * 86400:
+                log("startup detect skipped (cached within 7 days)")
+                self._warm_editor()
+                return
+            report, _ = do_detection()
             # 首次启动: 把检测到的应用(已排除系统内置)自动填入配置
             if not self.config.get("apps_seeded"):
                 try:
@@ -2613,18 +2811,182 @@ class QuickLauncher:
                         if isinstance(items, list):
                             self.config["apps"] = items
                             self.config["apps_seeded"] = True
-                            self.save_config()
                             log("apps seeded: %d" % len(items))
-                            summary += "\n已自动获取 %d 个应用 (排除系统内置)" % len(items)
                 except Exception:
                     log_exc()
-            self.icon.notify("配置检测完成\n" + summary, APP_TITLE)
+            self.config["last_detect_ts"] = now
+            self.save_config()
             self.refresh_menu()
-            log("startup detect done: %s" % report)
+            log("startup detect done (silent): %s" % report)
             self._warm_editor()
         except Exception:
             log_exc()
-            self.icon.notify("配置检测失败，详见 data/log.txt", APP_TITLE)
+
+
+# ---------------------------------------------------------------- 快速启动面板
+class LauncherPanel:
+    """全局热键呼出的轻量启动面板: 搜索框 + 应用/模式列表, 回车启动。"""
+
+    def __init__(self, root, app):
+        self.root = root
+        self.app = app
+        self.top = None
+        self._entries = []   # [(kind, obj)] kind in ('app','mode')
+
+    def _ensure(self):
+        import tkinter as tk
+        if self.top is not None:
+            try:
+                if self.top.winfo_exists():
+                    return
+            except Exception:
+                pass
+        top = tk.Toplevel(self.root)
+        top.withdraw()
+        top.title("快捷启动台 · 快速启动")
+        top.configure(bg=THEME["bg"])
+        top.resizable(False, False)
+        top.protocol("WM_DELETE_WINDOW", self.hide)
+        try:
+            top.iconbitmap(str(ICON_PATH))
+        except Exception:
+            pass
+        self.ent = tk.Entry(top, font=("Microsoft YaHei UI", 12),
+                            bg=THEME["panel2"], fg=THEME["fg"],
+                            insertbackground=THEME["accent"], relief="flat",
+                            highlightthickness=1, highlightbackground=THEME["line"],
+                            highlightcolor=THEME["accent"])
+        self.ent.pack(fill="x", padx=10, pady=(10, 6))
+        frame = tk.Frame(top, bg=THEME["bg"])
+        frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        sb = tk.Scrollbar(frame, bg=THEME["panel"], troughcolor=THEME["bg"])
+        self.lb = tk.Listbox(frame, font=("Microsoft YaHei UI", 11),
+                             bg=THEME["panel"], fg=THEME["fg"],
+                             selectbackground=THEME["accent2"], selectforeground="#ffffff",
+                             highlightthickness=0, borderwidth=0,
+                             activestyle="none", yscrollcommand=sb.set)
+        sb.config(command=self.lb.yview)
+        self.lb.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.ent.bind("<KeyRelease>", self._on_type)
+        self.ent.bind("<Return>", self._on_enter)
+        self.ent.bind("<Up>", self._on_up)
+        self.ent.bind("<Down>", self._on_down)
+        self.ent.bind("<Escape>", self._on_esc)
+        self.lb.bind("<Double-Button-1>", self._on_enter)
+        self.top = top
+
+    def show(self):
+        self._ensure()
+        self.ent.delete(0, "end")
+        self._reload("")
+        w, h = 560, 400
+        sw = self.top.winfo_screenwidth()
+        sh = self.top.winfo_screenheight()
+        self.top.geometry("%dx%d+%d+%d" % (w, h, (sw - w) // 2, int(sh * 0.16)))
+        self.top.deiconify()
+        self.top.lift()
+        try:
+            self.top.attributes("-topmost", True)
+        except Exception:
+            pass
+        self.top.focus_force()
+        self.ent.focus_set()
+
+    def toggle(self):
+        try:
+            if self.top is not None and self.top.winfo_exists() and self.top.state() == "normal":
+                self.hide()
+            else:
+                self.show()
+        except Exception:
+            self.show()
+
+    def hide(self):
+        if self.top is not None:
+            try:
+                self.top.withdraw()
+            except Exception:
+                pass
+
+    def destroy(self):
+        if self.top is not None:
+            try:
+                self.top.destroy()
+            except Exception:
+                pass
+        self.top = None
+
+    def _reload(self, query):
+        q = (query or "").strip().lower()
+        self._entries = []
+        for a in (self.app.config.get("apps") or []):
+            if not isinstance(a, dict):
+                continue
+            name = str(a.get("name", ""))
+            path = str(a.get("path", ""))
+            if q and q not in name.lower() and q not in path.lower():
+                continue
+            self._entries.append(("app", a))
+        for m in (self.app.config.get("modes") or []):
+            if not isinstance(m, dict):
+                continue
+            name = str(m.get("name", ""))
+            if q and q not in name.lower():
+                continue
+            self._entries.append(("mode", m))
+        self.lb.delete(0, "end")
+        for kind, obj in self._entries:
+            if kind == "app":
+                self.lb.insert("end", "🚀  %s" % obj.get("name", ""))
+            else:
+                self.lb.insert("end", "⚙  %s   (切换模式)" % obj.get("name", ""))
+        if self._entries:
+            self.lb.selection_set(0)
+            self.lb.see(0)
+
+    def _sel(self):
+        try:
+            sel = self.lb.curselection()
+            return sel[0] if sel else 0
+        except Exception:
+            return 0
+
+    def _on_type(self, ev=None):
+        self._reload(self.ent.get())
+
+    def _on_enter(self, ev=None):
+        if not self._entries:
+            return
+        i = self._sel()
+        if i >= len(self._entries):
+            return
+        kind, obj = self._entries[i]
+        self.hide()
+        if kind == "app":
+            self.app.launch_app(obj.get("path", ""))
+        else:
+            self.app.quick_switch(obj)
+
+    def _on_up(self, ev=None):
+        i = self._sel()
+        if i > 0:
+            self.lb.selection_clear(0, "end")
+            self.lb.selection_set(i - 1)
+            self.lb.see(i - 1)
+        return "break"
+
+    def _on_down(self, ev=None):
+        i = self._sel()
+        if i < len(self._entries) - 1:
+            self.lb.selection_clear(0, "end")
+            self.lb.selection_set(i + 1)
+            self.lb.see(i + 1)
+        return "break"
+
+    def _on_esc(self, ev=None):
+        self.hide()
+        return "break"
 
 
 # ---------------------------------------------------------------- 整体编辑窗口
