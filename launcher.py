@@ -1419,7 +1419,7 @@ def mode_resource_usage(entries):
             continue
         img = entry_image(e)
         if img:
-            images.setdefault(_img_key(img), e.get("name") or img)
+            images.setdefault(_img_key(img), app_alias(e) or (e.get("name") or img))
     if not images:
         return {"rows": [], "down_bps": 0.0, "up_bps": 0.0}
     logical = (cpu_info().get("logical") or 1)
@@ -1873,6 +1873,127 @@ def entry_image(entry):
     if p.lower().endswith((".exe", ".bat", ".cmd")):
         return os.path.basename(p)
     return ""
+
+
+COMMON_ALIASES = {
+    "chrome.exe": "谷歌浏览器",
+    "msedge.exe": "Edge 浏览器",
+    "firefox.exe": "火狐浏览器",
+    "code.exe": "VS Code",
+    "code - insiders.exe": "VS Code 预览版",
+    "devenv.exe": "Visual Studio",
+    "idea64.exe": "IntelliJ IDEA",
+    "pycharm64.exe": "PyCharm",
+    "webstorm64.exe": "WebStorm",
+    "goland64.exe": "GoLand",
+    "clion64.exe": "CLion",
+    "wechat.exe": "微信",
+    "weixin.exe": "微信",
+    "qq.exe": "QQ",
+    "tim.exe": "TIM",
+    "wxwork.exe": "企业微信",
+    "dingtalk.exe": "钉钉",
+    "feishu.exe": "飞书",
+    "lark.exe": "飞书",
+    "telegram.exe": "Telegram",
+    "discord.exe": "Discord",
+    "zoom.exe": "Zoom",
+    "steam.exe": "Steam",
+    "wegame.exe": "WeGame",
+    "obsidian.exe": "Obsidian",
+    "windterm.exe": "WindTerm",
+    "putty.exe": "PuTTY",
+    "xshell.exe": "Xshell",
+    "xftp.exe": "Xftp",
+    "navicat.exe": "Navicat",
+    "dbeaver.exe": "DBeaver",
+    "postman.exe": "Postman",
+    "winword.exe": "Word",
+    "excel.exe": "Excel",
+    "powerpnt.exe": "PowerPoint",
+    "outlook.exe": "Outlook",
+    "onenote.exe": "OneNote",
+    "msaccess.exe": "Access",
+    "wps.exe": "WPS Office",
+    "et.exe": "WPS 表格",
+    "wpp.exe": "WPS 演示",
+    "notepad.exe": "记事本",
+    "notepad++.exe": "Notepad++",
+    "mspaint.exe": "画图",
+    "calc.exe": "计算器",
+    "explorer.exe": "资源管理器",
+    "cmd.exe": "命令提示符",
+    "powershell.exe": "PowerShell",
+    "pwsh.exe": "PowerShell 7",
+    "wt.exe": "Windows 终端",
+    "regedit.exe": "注册表编辑器",
+    "taskmgr.exe": "任务管理器",
+    "devmgmt.msc": "设备管理器",
+    "services.msc": "服务",
+    "control.exe": "控制面板",
+    "7zfm.exe": "7-Zip",
+    "7zg.exe": "7-Zip",
+    "winrar.exe": "WinRAR",
+    "bandicamportable.exe": "班迪录屏",
+    "obs64.exe": "OBS Studio",
+    "potplayermini64.exe": "PotPlayer",
+    "vlc.exe": "VLC 播放器",
+    "cloudmusic.exe": "网易云音乐",
+    "qqmusic.exe": "QQ 音乐",
+    "kugou.exe": "酷狗音乐",
+    "baidunetdisk.exe": "百度网盘",
+    "aliyundrive.exe": "阿里云盘",
+    "quark.exe": "夸克网盘",
+    "todesk.exe": "ToDesk",
+    "sunloginclient.exe": "向日葵",
+    "anydesk.exe": "AnyDesk",
+    "vmware.exe": "VMware Workstation",
+    "vmplayer.exe": "VMware Player",
+    "openvpn-gui.exe": "OpenVPN GUI",
+    "everything.exe": "Everything",
+    "powertoys.exe": "PowerToys",
+    "snipaste.exe": "Snipaste",
+    "pixpin.exe": "PixPin",
+    "hwinfo64.exe": "HWiNFO",
+    "cpu-z.exe": "CPU-Z",
+    "gpu-z.exe": "GPU-Z",
+    "crystaldiskinfo.exe": "CrystalDiskInfo",
+    "litermonitor.exe": "LiteMonitor",
+}
+
+
+def app_image_name(entry):
+    """应用条目的 exe 映像名(小写, 含扩展名); 取不到返回 ''。"""
+    try:
+        stop = (entry.get("stop") or "").strip()
+        if stop:
+            return stop.lower()
+        p = (entry.get("path") or "").strip()
+        if not p:
+            return ""
+        return os.path.basename(p.replace("/", "\\")).lower()
+    except Exception:
+        return ""
+
+
+def app_alias(entry):
+    """应用的展示别名: 用户设置的 > 内置常见映射 > 原名。"""
+    try:
+        al = (entry.get("alias") or "").strip()
+        if al:
+            return al
+        img = app_image_name(entry)
+        if img and img in COMMON_ALIASES:
+            return COMMON_ALIASES[img]
+        return str(entry.get("name") or "").strip()
+    except Exception:
+        return ""
+
+
+def app_label(entry):
+    """列表里显示的名字: 有别名用别名, 否则原名。"""
+    al = app_alias(entry)
+    return al or str(entry.get("name") or "").strip()
 
 
 _RUNNING_CACHE = {"t": 0.0, "names": frozenset()}
@@ -3090,7 +3211,9 @@ class LauncherPanel:
                     continue
                 name = str(a.get("name", ""))
                 path = str(a.get("path", ""))
-                if ql and ql not in name.lower() and ql not in path.lower():
+                al = app_alias(a)
+                if ql and ql not in name.lower() and ql not in path.lower() \
+                        and ql not in al.lower():
                     continue
                 self._entries.append(("app", a))
             for m in (self.app.config.get("modes") or []):
@@ -3112,7 +3235,7 @@ class LauncherPanel:
             iid = str(i)
             if kind == "app":
                 self.tv.insert("", "end", iid=iid, image=self._icon(kind, obj),
-                               values=("  " + str(obj.get("name", "")),))
+                               values=("  " + str(app_label(obj)),))
             elif kind == "mode":
                 self.tv.insert("", "end", iid=iid, image=self._icon(kind, obj),
                                values=("  %s   (切换模式)" % obj.get("name", ""),))
@@ -3482,15 +3605,18 @@ class EditorWindow:
         f = ttk.Frame(self.root, padding=10)
         g = ttk.Frame(f)
         g.pack(fill="both", expand=True)
-        cols = ("name", "path")
+        cols = ("name", "alias", "path")
         self.tv_apps = ttk.Treeview(g, columns=cols, show="tree headings")
         self.tv_apps.heading("#0", text="")
         self.tv_apps.heading("name", text="名称")
+        self.tv_apps.heading("alias", text="别名")
         self.tv_apps.heading("path", text="路径")
         self.tv_apps.column("#0", width=56, minwidth=56, stretch=False)
-        self.tv_apps.column("name", width=220, anchor="w")
-        self.tv_apps.column("path", width=610, anchor="w")
+        self.tv_apps.column("name", width=190, anchor="w")
+        self.tv_apps.column("alias", width=150, anchor="w")
+        self.tv_apps.column("path", width=470, anchor="w")
         self.tv_apps.bind("<Double-1>", self._app_fill)
+        self.tv_apps.bind("<Button-3>", self._app_menu)
         sb = ttk.Scrollbar(g, orient="vertical", command=self.tv_apps.yview)
         self.tv_apps.configure(yscrollcommand=sb.set)
         self.tv_apps.grid(row=0, column=0, sticky="nsew")
@@ -3502,10 +3628,13 @@ class EditorWindow:
         row.pack(fill="x", pady=(8, 0))
         ttk.Label(row, text="名称").pack(side="left")
         self.var_name = tk.StringVar()
-        ttk.Entry(row, textvariable=self.var_name, width=22).pack(side="left", padx=(4, 10))
+        ttk.Entry(row, textvariable=self.var_name, width=18).pack(side="left", padx=(4, 8))
+        ttk.Label(row, text="别名").pack(side="left")
+        self.var_alias = tk.StringVar()
+        ttk.Entry(row, textvariable=self.var_alias, width=14).pack(side="left", padx=(4, 8))
         ttk.Label(row, text="路径").pack(side="left")
         self.var_path = tk.StringVar()
-        ttk.Entry(row, textvariable=self.var_path, width=52).pack(side="left", padx=(4, 6))
+        ttk.Entry(row, textvariable=self.var_path, width=40).pack(side="left", padx=(4, 6))
         ttk.Button(row, text="浏览…", command=self._browse).pack(side="left", padx=(0, 10))
 
         row2 = ttk.Frame(f)
@@ -4819,7 +4948,9 @@ class EditorWindow:
         for i, a in enumerate(self.apps_work):
             path = a.get("path", "")
             self.tv_apps.insert("", "end", text="",
-                                values=(a.get("name", ""), path),
+                                values=(a.get("name", ""),
+                                        (a.get("alias") or "").strip() or app_alias(a),
+                                        path),
                                 image=self._get_icon(path),
                                 tags=("zebra",) if i % 2 else ())
         self._fill_pool()
@@ -5009,7 +5140,7 @@ class EditorWindow:
         for i, e in enumerate(apps):
             path = e.get("path", "")
             self.tv_mapps.insert("", "end", text="",
-                                 values=(e.get("name", ""), path, e.get("stop", "")),
+                                 values=(app_label(e), path, e.get("stop", "")),
                                  image=self._get_icon(path),
                                  tags=("zebra",) if i % 2 else ())
 
@@ -5028,14 +5159,16 @@ class EditorWindow:
         for a in self.apps_work:
             name = a.get("name", "") or ""
             path = a.get("path", "") or ""
-            if q and q not in name.lower() and q not in path.lower():
+            al = app_alias(a)
+            if q and q not in name.lower() and q not in path.lower() \
+                    and q not in al.lower():
                 continue
             rows.append(a)
         self._pool_rows = rows
         for i, a in enumerate(rows):
             path = a.get("path", "")
             self.tv_pool.insert("", "end", text="",
-                                values=(a.get("name", ""), path),
+                                values=(app_label(a), path),
                                 image=self._get_icon(path),
                                 tags=("zebra",) if i % 2 else ())
         try:
@@ -5123,6 +5256,83 @@ class EditorWindow:
             if not self.var_mname.get().strip():
                 self.var_mname.set(os.path.splitext(os.path.basename(p))[0])
 
+    def _app_menu(self, ev):
+        """应用列表右键菜单: 编辑 / 设置别名 / 清除别名 / 删除 / 打开位置。"""
+        import tkinter as tk
+        row = self.tv_apps.identify_row(ev.y)
+        if row:
+            self.tv_apps.selection_set(row)
+        m = tk.Menu(self.root, tearoff=0,
+                    bg=THEME["panel"], fg=THEME["fg"],
+                    activebackground=THEME["accent2"],
+                    activeforeground="#ffffff",
+                    bd=0, relief="flat",
+                    selectcolor=THEME["accent"],
+                    font=("Microsoft YaHei UI", 9))
+        m.add_command(label="✏ 编辑选中 (回填到上方)", command=self._app_fill)
+        m.add_command(label="🏷 设置别名…", command=self._app_set_alias)
+        m.add_command(label="✖ 清除别名", command=self._app_clear_alias)
+        m.add_separator()
+        m.add_command(label="📂 打开文件所在位置", command=self._app_open_folder)
+        m.add_command(label="🗑 删除选中", command=self._app_del)
+        try:
+            m.tk_popup(ev.x_root, ev.y_root)
+        finally:
+            m.grab_release()
+
+    def _app_sel_entry(self):
+        sel = self.tv_apps.selection()
+        if not sel:
+            return None, -1
+        i = self.tv_apps.index(sel[0])
+        if 0 <= i < len(self.apps_work):
+            return self.apps_work[i], i
+        return None, -1
+
+    def _app_set_alias(self):
+        from tkinter import simpledialog
+        a, i = self._app_sel_entry()
+        if a is None:
+            self.set_status("⚠ 先在列表里选中一行")
+            return
+        cur = (a.get("alias") or "").strip() or app_alias(a)
+        val = simpledialog.askstring(
+            "设置别名",
+            "给「%s」设置显示别名\n(留空 = 使用内置映射或原名):" % (a.get("name") or ""),
+            initialvalue=cur, parent=self.root)
+        if val is None:
+            return
+        val = val.strip()
+        if val:
+            a["alias"] = val
+            self.set_status("已设置别名「%s」, 点【💾 保存并生效】" % val)
+        else:
+            a.pop("alias", None)
+            self.set_status("已清空别名, 点【💾 保存并生效】")
+        self._fill_apps()
+
+    def _app_clear_alias(self):
+        a, i = self._app_sel_entry()
+        if a is None:
+            self.set_status("⚠ 先在列表里选中一行")
+            return
+        a.pop("alias", None)
+        self._fill_apps()
+        self.set_status("已清空别名, 点【💾 保存并生效】")
+
+    def _app_open_folder(self):
+        a, i = self._app_sel_entry()
+        if a is None:
+            self.set_status("⚠ 先在列表里选中一行")
+            return
+        p = (a.get("path") or "").strip()
+        if not p:
+            return
+        try:
+            run_detached(["explorer", "/select,", p])
+        except Exception:
+            log_exc()
+
     def _app_fill(self, ev=None):
         sel = self.tv_apps.selection()
         if not sel:
@@ -5131,6 +5341,7 @@ class EditorWindow:
         if 0 <= i < len(self.apps_work):
             a = self.apps_work[i]
             self.var_name.set(a.get("name", ""))
+            self.var_alias.set((a.get("alias") or "").strip())
             self.var_path.set(a.get("path", ""))
 
     def _mapp_fill(self, ev=None):
@@ -5161,15 +5372,23 @@ class EditorWindow:
         if not name or not path:
             self.set_status("⚠ 名称和路径都不能为空")
             return
+        alias = self.var_alias.get().strip()
         sel = self.tv_apps.selection()
         if sel:
             i = self.tv_apps.index(sel[0])
             if 0 <= i < len(self.apps_work):
-                self.apps_work[i] = {"name": name, "path": path}
+                ent = {"name": name, "path": path}
+                if alias:
+                    ent["alias"] = alias
+                self.apps_work[i] = ent
         else:
-            self.apps_work.append({"name": name, "path": path})
+            ent = {"name": name, "path": path}
+            if alias:
+                ent["alias"] = alias
+            self.apps_work.append(ent)
         self._fill_apps()
         self.var_name.set("")
+        self.var_alias.set("")
         self.var_path.set("")
         self.set_status("已改动, 点【💾 保存并生效】")
 
