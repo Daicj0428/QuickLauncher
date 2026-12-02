@@ -87,7 +87,16 @@ foreach ($f in @("icon.ico", "README.txt")) {
     $p = Join-Path $src $f
     if (Test-Path $p) { Copy-Item $p $Target -Force }
 }
-Say "已复制程序文件。"
+# 文件夹版(onedir): 必须一并复制 _internal, 否则启动会报找不到 tcl/tk
+$srcInternal = Join-Path $src "_internal"
+if (Test-Path $srcInternal) {
+    $dstInternal = Join-Path $Target "_internal"
+    if (Test-Path $dstInternal) { Remove-Item $dstInternal -Recurse -Force }
+    Copy-Item $srcInternal $dstInternal -Recurse -Force
+    Say "已复制程序文件 (含 _internal)。"
+} else {
+    Say "已复制程序文件。"
+}
 
 # 记下安装位置, 卸载脚本据此找到目录
 New-Item -Path $regKey -Force | Out-Null
