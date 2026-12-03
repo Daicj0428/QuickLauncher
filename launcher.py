@@ -41,7 +41,7 @@ LOG_PATH = DATA / "log.txt"
 MUTEX_NAME = "QuickLauncher_SingleInstance"
 
 APP_TITLE = "快捷启动台"
-APP_VER = "v1.15"
+APP_VER = "v1.16"
 GLOBAL_MODE_NAME = "全局模式"
 
 # 深色科技风主题色板
@@ -3283,12 +3283,15 @@ class LauncherPanel:
         self.tv.bind("<Return>", self._on_enter)
         self.tv.bind("<Escape>", self._on_esc)
         self.tv.bind("<Button-1>", lambda e: self.ent.focus_set(), add="+")
+        self.tv.bind("<Up>", self._on_up)
+        self.tv.bind("<Down>", self._on_down)
         top.bind("<Escape>", self._on_esc)
         self.top = top
 
     def show(self):
         self._ensure()
         self.ent.delete(0, "end")
+        self._last_q = ""
         self._reload("")
         w, h = 560, 440
         sw = self.top.winfo_screenwidth()
@@ -3419,7 +3422,13 @@ class LauncherPanel:
         return 0
 
     def _on_type(self, ev=None):
-        self._reload(self.ent.get())
+        # 方向键/回车/退格等按下后也会来一个 KeyRelease, 文本没变就别重新过滤,
+        # 否则刚用 ↑↓ 选中的行会被 _reload 里的 selection_set("0") 弹回第一行。
+        q = self.ent.get()
+        if q == getattr(self, "_last_q", None):
+            return
+        self._last_q = q
+        self._reload(q)
 
     def _on_enter(self, ev=None):
         if not self._entries:
