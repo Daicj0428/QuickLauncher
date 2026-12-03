@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from ctypes import byref, sizeof
 from ctypes import wintypes
 from pathlib import Path
@@ -41,7 +42,7 @@ LOG_PATH = DATA / "log.txt"
 MUTEX_NAME = "QuickLauncher_SingleInstance"
 
 APP_TITLE = "快捷启动台"
-APP_VER = "v1.16"
+APP_VER = "v1.17"
 GLOBAL_MODE_NAME = "全局模式"
 
 # 深色科技风主题色板
@@ -3099,6 +3100,44 @@ SYSTEM_COMMANDS = [
 ]
 
 
+def _defaults_to_windows_terminal():
+    """Windows 11 的"终端"默认应用是 Windows Terminal 时返回 True。"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Console\%%Startup") as k:
+            val = winreg.QueryValueEx(k, "DelegationConsole")[0]
+    except Exception:
+        return False
+    v = str(val).strip().lower()
+    if v == "{2eaca947-7f5f-4cfa-ba87-8f7fbeefbe69}":
+        return True
+    if v in ("{00000000-0000-0000-0000-000000000000}", ""):
+        try:
+            return int(platform.version().split(".")[2]) >= 22000
+        except Exception:
+            return False
+    return False
+
+
+def _console_env():
+    """控制台子进程的环境: 修好 PATH, 并在终端其实是 Windows Terminal 时补上 WT_SESSION。
+
+    WT 是由"默认终端应用"托管打开的, 但它不往子进程里塞 WT_SESSION,
+    于是 TUI 会误判成老式 conhost —— 只画 16 色、还提示"For the full look…"。
+    """
+    env = _win_path_env()
+    # 本程序可能被带 NO_COLOR / TERM=dumb 的父进程拉起, 但交互式控制台想要颜色
+    env.pop("NO_COLOR", None)
+    if str(env.get("TERM") or "").strip().lower() in ("", "dumb"):
+        env["TERM"] = "xterm-256color"
+    env.setdefault("COLORTERM", "truecolor")
+    if not (env.get("WT_SESSION") or env.get("TERM_PROGRAM")):
+        if _defaults_to_windows_terminal():
+            env["WT_SESSION"] = uuid.uuid4().hex
+            env.setdefault("TERM_PROGRAM", "Windows_Terminal")
+    return env
+
+
 def run_console(cmdline):
     """在新控制台窗口里执行(窗口保留, 便于看输出/按任意键)。"""
     try:
@@ -3106,7 +3145,7 @@ def run_console(cmdline):
         si.dwFlags = subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = 1
         subprocess.Popen("cmd /k " + cmdline, startupinfo=si,
-                         creationflags=0x00000010, env=_win_path_env())
+                         creationflags=0x00000010, env=_console_env())
         return True
     except Exception as e:
         log("run console failed: %r" % (e,))

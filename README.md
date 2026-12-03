@@ -83,6 +83,10 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed ^
 
 > 打包时注意：正在运行的 exe 文件被锁定，覆盖前先退出程序；不要把 `dist\` 里的产物删了再复制。
 
+## 控制台颜色
+
+`/` 命令在新控制台里运行时，启动台会清掉父进程带来的 `NO_COLOR`、把 `TERM`/`COLORTERM` 补成 256 色，并在默认终端是 Windows Terminal 时补 `WT_SESSION` —— 否则 TUI 程序会退化成 16 色或无色的老式外观。
+
 ## 自定义 `/` 命令（只在你本机生效）
 
 `config.json` 里的 `commands` 数组可以往 Alt+空格 的 `/` 列表里加自己的命令，改完保存即可，不用重启：
