@@ -2149,6 +2149,7 @@ class QuickLauncher:
         self._tk_lock = threading.Lock()
         self.editor_win = None  # EditorWindow 实例 (由 tk 线程创建)
         self.launcher_panel = None  # 快速启动面板 (全局热键呼出, tk 线程创建)
+        self._mode_gen = 0          # 模式切换代号: 每次切换/停止 +1, 旧的启动循环据此中止
 
     # ---- 配置
     def load_config(self):
@@ -2292,9 +2293,11 @@ class QuickLauncher:
                 log_exc()
         return killed
 
-    def _launch_tracked(self, mode_name, entry, running=None):
+    def _launch_tracked(self, mode_name, entry, running=None, gen=None):
         """启动一个应用并记录它新产生的进程 pid。
-        已在运行的应用直接跳过。返回 'ok' / 'skip' / 'fail'。"""
+        已在运行的应用直接跳过。返回 'ok' / 'skip' / 'fail' / 'abort'。"""
+        if gen is not None and gen != self._mode_gen:
+            return "abort"
         img = entry_image(entry)
         if running is None:
             running = running_images()
@@ -2320,12 +2323,16 @@ class QuickLauncher:
     def start_mode(self, mode):
         def run():
             mname = (mode or {}).get("name", "模式")
+            gen = self._mark_current(mname)
             msgs = self._apply_mode_settings(mode)
             entries = (mode or {}).get("apps") or []
             running = running_images()
             ok = skip = fail = 0
             for e in entries:
-                r = self._launch_tracked(mname, e, running)
+                r = self._launch_tracked(mname, e, running, gen)
+                if r == "abort":
+                    log("mode switch aborted (stopped by user): %s" % mname)
+                    return
                 if r == "ok":
                     ok += 1
                 elif r == "skip":
@@ -2337,7 +2344,10 @@ class QuickLauncher:
             if gapps:
                 gstore = self.mode_pids.setdefault(GLOBAL_MODE_NAME, {})
                 for e in gapps:
-                    r = self._launch_tracked(GLOBAL_MODE_NAME, e, running)
+                    r = self._launch_tracked(GLOBAL_MODE_NAME, e, running, gen)
+                    if r == "abort":
+                        log("mode switch aborted (stopped by user): %s" % mname)
+                        return
                     if r == "ok":
                         gok += 1
                     elif r == "skip":
@@ -2351,12 +2361,6 @@ class QuickLauncher:
                 parts.append("全局模式 %d 个应用已就绪" % (gok + gskip))
             if msgs:
                 parts.append("已应用: " + "、".join(msgs))
-            try:
-                self.config["current_mode"] = mname
-                self.save_config()
-                self.refresh_menu()
-            except Exception:
-                log_exc()
             self.icon.notify("\n".join(parts), APP_TITLE)
         self.spawn(run)
 
@@ -2453,17 +2457,44 @@ class QuickLauncher:
 
     def stop_all_modes(self):
         def run():
-            total = 0
-            for store in list(self.mode_pids.values()):
-                total += self._stop_store(store)
+            # 中止还在启动中的切换, 否则它会把应用又拉起来
+            self._mode_gen = getattr(self, "_mode_gen", 0) + 1
+            total = kept = 0
+            keep_imgs = self._global_keep_images()
+            for name, store in list(self.mode_pids.items()):
+                if name == GLOBAL_MODE_NAME:
+                    continue          # 全局模式的应用常驻, 不参与"全部停止"
+                for img, pids in list(store.items()):
+                    if not pids:
+                        continue
+                    if img in keep_imgs:
+                        kept += len(pids)
+                        continue
+                    total += self._kill_pids(pids)
+                    store[img] = set()
             try:
                 self.config["current_mode"] = ""
                 self.save_config()
                 self.refresh_menu()
             except Exception:
                 log_exc()
-            self.icon.notify("已停止本次启动的 %d 个进程" % total, APP_TITLE)
+            msg = "已停止本次启动的 %d 个进程" % total
+            if kept:
+                msg += "\n全局模式的应用保留运行 %d 个" % kept
+            self.icon.notify(msg, APP_TITLE)
         self.spawn(run)
+
+    def _mark_current(self, mname):
+        """切换一开始就把"当前模式"写进配置并刷新托盘菜单, 不等应用启动完。
+        同时把切换代号 +1, 用于中止上一次未完成的启动循环。"""
+        self._mode_gen = getattr(self, "_mode_gen", 0) + 1
+        try:
+            self.config["current_mode"] = mname
+            self.save_config()
+            self.refresh_menu()
+        except Exception:
+            log_exc()
+        return self._mode_gen
 
     def _mode_by_name(self, name):
         for m in (self.config.get("modes") or []):
@@ -2507,6 +2538,7 @@ class QuickLauncher:
         → 应用显示/音量设置 → 启动本模式(已在运行的跳过)。"""
         def run():
             mname = (mode or {}).get("name", "模式")
+            gen = self._mark_current(mname)
             wanted = {}
             for e in ((mode or {}).get("apps") or []):
                 img = entry_image(e).lower()
@@ -2540,7 +2572,10 @@ class QuickLauncher:
             running = running_images()
             ok = skip = fail = 0
             for e in entries:
-                r = self._launch_tracked(mname, e, running)
+                r = self._launch_tracked(mname, e, running, gen)
+                if r == "abort":
+                    log("mode switch aborted (stopped by user): %s" % mname)
+                    return
                 if r == "ok":
                     ok += 1
                 elif r == "skip":
@@ -2552,7 +2587,10 @@ class QuickLauncher:
             if gapps:
                 gstore = self.mode_pids.setdefault(GLOBAL_MODE_NAME, {})
                 for e in gapps:
-                    r = self._launch_tracked(GLOBAL_MODE_NAME, e, running)
+                    r = self._launch_tracked(GLOBAL_MODE_NAME, e, running, gen)
+                    if r == "abort":
+                        log("mode switch aborted (stopped by user): %s" % mname)
+                        return
                     if r == "ok":
                         gok += 1
                     elif r == "skip":
@@ -2571,12 +2609,6 @@ class QuickLauncher:
             if stopped_pids:
                 parts.append("已停掉不属于本模式的 %d 个应用 / %d 个进程"
                              % (stopped_apps, stopped_pids))
-            try:
-                self.config["current_mode"] = mname
-                self.save_config()
-                self.refresh_menu()
-            except Exception:
-                log_exc()
             self.icon.notify("\n".join(parts), APP_TITLE)
         self.spawn(run)
 
@@ -2970,7 +3002,8 @@ class QuickLauncher:
                 items.append(MenuItem("🚀 " + name + tag + mark,
                                       act(lambda md=md: self.quick_switch(md))))
             items.append(Menu.SEPARATOR)
-            items.append(MenuItem("🛑 全部停止 (本次启动的)", act(self.stop_all_modes)))
+            items.append(MenuItem("🛑 全部停止 (全局模式保留)",
+                                  act(self.stop_all_modes)))
         else:
             items.append(MenuItem("🚀 快速切换模式 (未配置)", act(self.open_editor)))
         items.append(Menu.SEPARATOR)
