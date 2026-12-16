@@ -154,6 +154,13 @@ def run_capture(args, timeout=25):
 def _win_path_env():
     """给子进程的 PATH: 把 System32/Wbem/PowerShell 放最前, 避免 Git 的 find/grep 抢占。"""
     env = os.environ.copy()
+    # 本程序是 PyInstaller onedir: 它会把 _internal 塞进 PATH/TCL_LIBRARY/TK_LIBRARY,
+    # 子进程继承后会加载我们的 DLL(甚至锁住, 导致更新不了), 这里剔除
+    meipass = getattr(sys, "_MEIPASS", None)
+    own = [os.path.normcase(p) for p in (str(BASE), meipass) if p]
+    env.pop("TCL_LIBRARY", None)
+    env.pop("TK_LIBRARY", None)
+    env.pop("TCLLIBPATH", None)
     root = os.environ.get("SystemRoot") or r"C:\Windows"
     sys32 = os.path.join(root, "System32")
     parts, seen = [], set()
@@ -162,8 +169,13 @@ def _win_path_env():
         if p and p.lower() not in seen:
             parts.append(p); seen.add(p.lower())
     for p in (env.get("PATH") or "").split(";"):
-        if p and p.lower() not in seen:
-            parts.append(p); seen.add(p.lower())
+        if not p:
+            continue
+        low = os.path.normcase(p.rstrip("\\"))
+        if any(low == o or low.startswith(o + os.sep) for o in own):
+            continue
+        if low not in seen:
+            parts.append(p); seen.add(low)
     env["PATH"] = ";".join(parts)
     return env
 
@@ -2151,6 +2163,10 @@ class QuickLauncher:
         self.editor_win = None  # EditorWindow 实例 (由 tk 线程创建)
         self.launcher_panel = None  # 快速启动面板 (全局热键呼出, tk 线程创建)
         self._mode_gen = 0          # 模式切换代号: 每次切换/停止 +1, 旧的启动循环据此中止
+        self._panel_ready = False   # tk 线程里面板建好没有
+        self._launcher_pending = False  # 面板没就绪时按了热键: 就绪后直接弹出来
+        self._hotkey_quiet_until = 0.0  # 就绪后这么短时间内忽略按键(开机连按会互相抵消)
+        self._first_show_done = False   # 启动后第一次呼出之前, 按键一律当作"显示"
 
     # ---- 配置
     def load_config(self):
@@ -2943,9 +2959,19 @@ class QuickLauncher:
 
     def open_launcher(self):
         """全局热键 → 显示/隐藏快速启动面板。"""
+        now = time.time()
+        if now < getattr(self, "_hotkey_quiet_until", 0.0):
+            log("hotkey ignored (quiet window)")
+            return  # 刚开机连按: 已经弹出来了, 忽略这几次
+        if not getattr(self, "_panel_ready", False):
+            # 刚开机 tk 线程还在建窗口: 记一笔, 建好后直接弹出来(不按次数抵消)
+            self._launcher_pending = True
+            log("hotkey before panel ready -> will show once ready")
+            self._ensure_tk_thread()
+            return
         self._ensure_tk_thread()
         try:
-            self.tk_queue.put(("launcher",))
+            self.tk_queue.put(("launcher", now))
         except Exception:
             pass
 
@@ -2953,18 +2979,22 @@ class QuickLauncher:
         import tkinter as tk
         root = tk.Tk()
         root.withdraw()  # 先隐藏, 等收到 show 命令再显示
-        self.editor_win = EditorWindow(root, self)
+        # 面板先建(很轻), EditorWindow 后建(较重): 开机后热键很快能用
         self.launcher_panel = LauncherPanel(root, self)
+        self.editor_win = EditorWindow(root, self)
 
         def poll():
+            toggles = 0
             try:
                 while True:
                     cmd = self.tk_queue.get_nowait()
                     if cmd[0] == "show":
                         self.editor_win.show()
                     elif cmd[0] == "launcher":
-                        self.launcher_panel.toggle()
+                        if len(cmd) < 2 or cmd[1] >= self._hotkey_quiet_until:
+                            toggles += 1
                     elif cmd[0] == "quit":
+                        self._panel_ready = False
                         try:
                             self.editor_win.destroy()
                         except Exception:
@@ -2981,11 +3011,30 @@ class QuickLauncher:
                 log_exc()
                 return
             try:
+                if self._launcher_pending:
+                    # 启动那几秒里按过热键: 直接弹出来, 并在 1.2s 内忽略连按
+                    self._launcher_pending = False
+                    self._first_show_done = True
+                    self._hotkey_quiet_until = time.time() + 1.2
+                    self.launcher_panel.show()
+                elif toggles % 2 == 1:
+                    if not getattr(self, "_first_show_done", False):
+                        # 开机后第一次呼出: 直接 show, 并开一个忽略连按的窗口
+                        self._first_show_done = True
+                        self._hotkey_quiet_until = time.time() + 1.2
+                        self.launcher_panel.show()
+                    else:
+                        self.launcher_panel.toggle()
+            except Exception:
+                log_exc()
+            try:
                 root.after(200, poll)
             except Exception:
                 pass
+        self._panel_ready = True
         root.after(200, poll)
         root.mainloop()
+        self._panel_ready = False
         self.editor_win = None
         self.launcher_panel = None
 
@@ -3036,7 +3085,6 @@ class QuickLauncher:
         except Exception:
             log_exc()
         self._patch_tray_clicks(icon)   # 双击托盘 → 编辑窗口; 右键 → 快速切换菜单
-        start_hotkey_thread(self.open_launcher)   # 全局热键 Alt+空格 → 快速启动面板
         self.spawn(self._startup_detect)
         threading.Thread(target=self._tray_watchdog, daemon=True).start()
 
@@ -5858,6 +5906,7 @@ def main():
 
     app = QuickLauncher(None)
     _install_crash_hooks()
+    start_hotkey_thread(app.open_launcher)   # 全局热键 Alt+空格 尽早注册(开机后马上能用)
     icon = Icon("quicklauncher", img, APP_TITLE)
     icon.menu = app.build_menu()
     app.icon = icon
