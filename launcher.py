@@ -926,13 +926,54 @@ def _hicon_to_image(hicon):
             user32.DestroyIcon(H(hicon))
 
 
+def norm_app_path(path):
+    """把用户手填路径统一成 Windows 反斜杠形式 (SHGetFileInfoW 不接受 '/')。"""
+    try:
+        q = str(path or "").strip()
+        if not q:
+            return ""
+        q = os.path.expandvars(q)
+        if "/" in q:
+            q = q.replace("/", "\\")
+        return os.path.normpath(q)
+    except Exception:
+        return str(path or "")
+
+
+def normalize_app_paths(cfg):
+    """把配置里所有 app.path 归一化成反斜杠; 返回改动条数。"""
+    n = 0
+    groups = [cfg.get("apps") or []]
+    for m in (cfg.get("modes") or []):
+        if isinstance(m, dict):
+            groups.append(m.get("apps") or [])
+    for lst in groups:
+        if not isinstance(lst, list):
+            continue
+        for e in lst:
+            if isinstance(e, dict):
+                old = e.get("path") or ""
+                new = norm_app_path(old)
+                if new and new != old:
+                    e["path"] = new
+                    n += 1
+    return n
+
+
 def extract_icon(path, size=32):
     """提取文件关联的大图标, 返回 RGBA PIL.Image; 失败返回 None。"""
     try:
+        q = norm_app_path(path)
         shfi = _SHFILEINFOW()
         flags = 0x100 | (0x0 if size >= 32 else 0x1)   # SHGFI_ICON | SHGFI_LARGEICON
-        if not ctypes.windll.shell32.SHGetFileInfoW(
-                path, 0, ctypes.byref(shfi), ctypes.sizeof(shfi), flags):
+        r = ctypes.windll.shell32.SHGetFileInfoW(
+            q, 0, ctypes.byref(shfi), ctypes.sizeof(shfi), flags)
+        if not r and q.lower().endswith((".exe", ".bat", ".cmd", ".lnk")):
+            # 路径已失效时仍按扩展名取系统通用图标
+            shfi = _SHFILEINFOW()
+            r = ctypes.windll.shell32.SHGetFileInfoW(
+                q, 0x80, ctypes.byref(shfi), ctypes.sizeof(shfi), flags | 0x10)
+        if not r:
             return None
         if not shfi.hIcon:
             return None
@@ -948,7 +989,7 @@ def icon_cache_path(path):
     """应用路径 -> data/icons/<md5>.png 缓存文件路径。"""
     try:
         import hashlib
-        h = hashlib.md5((path or "").lower().encode("utf-8", "ignore")).hexdigest()[:20]
+        h = hashlib.md5(norm_app_path(path).lower().encode("utf-8", "ignore")).hexdigest()[:20]
         return ICON_DIR / (h + ".png")
     except Exception:
         return None
@@ -2176,6 +2217,8 @@ class QuickLauncher:
                 for k, v in DEFAULT_CONFIG.items():
                     cfg.setdefault(k, v)
                 self._config_broken = False
+                if normalize_app_paths(cfg):
+                    self.save_config(cfg)
                 return cfg
             except Exception as e:
                 # 关键: 解析失败时**绝不覆盖**用户文件, 只备份一份并以默认值继续运行
@@ -5636,7 +5679,7 @@ class EditorWindow:
 
     def _app_add(self):
         name = self.var_name.get().strip()
-        path = self.var_path.get().strip()
+        path = norm_app_path(self.var_path.get().strip())
         if not name or not path:
             self.set_status("⚠ 名称和路径都不能为空")
             return
@@ -5714,7 +5757,7 @@ class EditorWindow:
             self.set_status("⚠ 先在左侧选中一个模式")
             return
         name = self.var_mname.get().strip()
-        path = self.var_mpath.get().strip()
+        path = norm_app_path(self.var_mpath.get().strip())
         stop = self.var_mstop.get().strip()
         if not name or not path:
             self.set_status("⚠ 名称和路径都不能为空")
